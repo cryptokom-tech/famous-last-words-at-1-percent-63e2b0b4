@@ -31,9 +31,24 @@ MIN_CHARS = 1
 MAX_CHARS = 199
 
 
-def gate(text: str) -> str:
-    """Refuse to write anything the gate would never judge."""
-    checked = text.strip()
+def validate_entry(text: str) -> str:
+    """Validate an entry before it is written.
+
+    The entry must be valid UTF-8 text, contain 1 to 199 characters of
+    real content, fit on a single line, and not be whitespace-only.
+    Returns the stripped entry that is safe to write.
+    """
+    if not isinstance(text, str):
+        raise ValueError("entry must be text")
+    try:
+        encoded = text.encode("utf-8")
+        decoded = encoded.decode("utf-8")
+    except UnicodeError as exc:
+        raise ValueError("entry must be valid UTF-8") from exc
+    if decoded != text:
+        raise ValueError("entry must round-trip through UTF-8 unchanged")
+
+    checked = decoded.strip()
     if not checked:
         raise ValueError("entry must not be empty or only whitespace")
     if len(checked) < MIN_CHARS or len(checked) > MAX_CHARS:
@@ -41,23 +56,36 @@ def gate(text: str) -> str:
             "entry must be %d to %d characters, got %d"
             % (MIN_CHARS, MAX_CHARS, len(checked))
         )
-    if "\n" in checked or "\r" in checked:
+    if any(sep in checked for sep in ("\n", "\r", "\u2028", "\u2029")):
         raise ValueError("entry must be a single line")
     return checked
+
+
+def gate(text: str) -> str:
+    """Refuse to write anything the gate would never judge."""
+    return validate_entry(text)
 
 
 def main() -> None:
     out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
     os.makedirs(out_dir, exist_ok=True)
     path = os.path.join(out_dir, "entry.txt")
-    text = gate(LINE)
-    with open(path, "w", encoding="utf-8", newline="") as handle:
-        handle.write(text)
-    # Self-check: what landed on disk must be exactly the gated line.
-    with open(path, encoding="utf-8") as handle:
-        written = handle.read()
-    if written != text:
-        raise ValueError("entry.txt does not match the gated line")
+    text = validate_entry(LINE)
+    expected = text.encode("utf-8")
+    with open(path, "wb") as handle:
+        handle.write(expected)
+    # Read-back verification: the bytes on disk must decode as strict
+    # UTF-8, pass the same entry validation, and match exactly.
+    with open(path, "rb") as handle:
+        written_bytes = handle.read()
+    if written_bytes != expected:
+        raise ValueError("entry.txt bytes do not match the validated entry")
+    try:
+        written = written_bytes.decode("utf-8")
+    except UnicodeError as exc:
+        raise ValueError("entry.txt is not valid UTF-8") from exc
+    if validate_entry(written) != text:
+        raise ValueError("entry.txt does not match the validated entry")
 
 
 if __name__ == "__main__":
